@@ -1,0 +1,46 @@
+# Build-Verzeichnisse (CMake / Out-of-Source)
+build/
+cmake-build-*/
+out/
+
+# CMake-Artefakte
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+Testing/
+cmake_install.cmake
+install_manifest.txt
+CTestTestfile.cmake
+compile_commands.json
+_deps/
+
+# C/C++ Objekt-, Dependency- und Precompiled-Header-Dateien
+*.o
+*.obj
+*.d
+*.lo
+*.la
+*.pch
+*.gch
+*.pdb
+
+# Bibliotheken & Binaries
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+/resosynth
+
+# Editoren & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
