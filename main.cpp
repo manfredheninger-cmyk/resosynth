@@ -1,5 +1,8 @@
 #include <iostream>
 #include <vector>
+#include <string>
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -61,7 +64,7 @@ uint8_t chinput = 127;
 // ============================================================================
 // 2. SCHLANKER SAMPLE-PLAYER (32 STIMMEN MIT PITCH-SHIFTING & LOOP)
 // ============================================================================
-const float SAMPLE_RATE = 44100.0f;
+float SAMPLE_RATE = 48000.0f;
 
 struct SampleBuffer {
     vector<float> data;
@@ -389,7 +392,140 @@ int audioCallback(void* outputBuffer, void* inputBuffer, unsigned int nBufferFra
 atomic<bool> keepRunning{true};
 void sigHandler(int) { keepRunning = false; }
 
-int main() {
+static string toLowerAscii(const string& s) {
+    string out = s;
+    transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+        return static_cast<char>(tolower(c));
+    });
+    return out;
+}
+
+static string trimLeft(const string& s) {
+    size_t pos = s.find_first_not_of(" \t");
+    return (pos == string::npos) ? "" : s.substr(pos);
+}
+
+// Sucht einen MIDI-Port anhand von Port-Nummer, Namensanfang (case-insensitive) oder Teilstring.
+static int findMidiPort(RtMidiIn& midiIn, const string& query) {
+    unsigned int nPorts = midiIn.getPortCount();
+    if (nPorts == 0) return -1;
+    if (query.empty()) return 0;
+
+    bool isDigits = all_of(query.begin(), query.end(), [](unsigned char c) {
+        return isdigit(c) != 0;
+    });
+    if (isDigits) {
+        try {
+            unsigned long idx = stoul(query);
+            if (idx < nPorts) return static_cast<int>(idx);
+        } catch (...) {
+        }
+    }
+
+    string lowerQuery = toLowerAscii(trimLeft(query));
+    if (lowerQuery.empty()) return 0;
+
+    int prefixMatch = -1;
+    int substrMatch = -1;
+    for (unsigned int i = 0; i < nPorts; ++i) {
+        string lowerName = toLowerAscii(trimLeft(midiIn.getPortName(i)));
+        if (lowerName == lowerQuery) {
+            return static_cast<int>(i);
+        }
+        if (prefixMatch < 0 && lowerName.rfind(lowerQuery, 0) == 0) {
+            prefixMatch = static_cast<int>(i);
+        }
+        if (substrMatch < 0 && lowerName.find(lowerQuery) != string::npos) {
+            substrMatch = static_cast<int>(i);
+        }
+    }
+    return (prefixMatch >= 0) ? prefixMatch : substrMatch;
+}
+
+static bool parseSampleRate(const string& value, float& outRate) {
+    if (value.empty()) return false;
+    bool allDigits = all_of(value.begin(), value.end(), [](unsigned char c) {
+        return isdigit(c) != 0;
+    });
+    if (!allDigits) return false;
+    try {
+        unsigned long hz = stoul(value);
+        if (hz < 8000 || hz > 384000) return false;
+        outRate = static_cast<float>(hz);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+static void printUsage(const char* progName) {
+    cout << "Verwendung: " << progName << " [OPTIONEN] [MIDI-PORT]\n"
+         << "  -m, --midi <name|nr>   MIDI-Eingang per Namensanfang/Teilstring (z.B. \"art\", \"Arturi\") oder Port-Nr.\n"
+         << "  -r, --rate <hz>        Sample-Rate in Hz setzen (z.B. 48000 oder 44100, Standard: 48000)\n"
+         << "  -l, --list-midi        Verfuegbare MIDI-Eingaenge auflisten und beenden\n"
+         << "  -h, --help             Diese Hilfe anzeigen\n";
+}
+
+int main(int argc, char* argv[]) {
+    string midiQuery;
+    bool hasMidiQuery = false;
+    bool listMidiOnly = false;
+
+    for (int i = 1; i < argc; ++i) {
+        string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            printUsage(argv[0]);
+            return 0;
+        } else if (arg == "-l" || arg == "--list-midi") {
+            listMidiOnly = true;
+        } else if (arg == "-m" || arg == "--midi") {
+            if (i + 1 >= argc) {
+                cerr << "Fehler: Option " << arg << " benoetigt einen Wert.\n";
+                printUsage(argv[0]);
+                return 1;
+            }
+            midiQuery = argv[++i];
+            hasMidiQuery = true;
+        } else if (arg.rfind("--midi=", 0) == 0) {
+            midiQuery = arg.substr(7);
+            hasMidiQuery = true;
+        } else if (arg == "-r" || arg == "--rate" || arg == "--samplerate") {
+            if (i + 1 >= argc) {
+                cerr << "Fehler: Option " << arg << " benoetigt einen Wert.\n";
+                printUsage(argv[0]);
+                return 1;
+            }
+            string rateArg = argv[++i];
+            if (!parseSampleRate(rateArg, SAMPLE_RATE)) {
+                cerr << "Ungueltige Sample-Rate: " << rateArg << " (z.B. 48000 oder 44100)\n";
+                return 1;
+            }
+        } else if (arg.rfind("--rate=", 0) == 0 || arg.rfind("--samplerate=", 0) == 0) {
+            string rateArg = arg.substr(arg.find('=') + 1);
+            if (!parseSampleRate(rateArg, SAMPLE_RATE)) {
+                cerr << "Ungueltige Sample-Rate: " << rateArg << " (z.B. 48000 oder 44100)\n";
+                return 1;
+            }
+        } else if (!arg.empty() && arg[0] == '-') {
+            cerr << "Unbekannte Option: " << arg << "\n";
+            printUsage(argv[0]);
+            return 1;
+        } else if (!hasMidiQuery) {
+            midiQuery = arg;
+            hasMidiQuery = true;
+        } else {
+            cerr << "Zu viele Argumente: " << arg << "\n";
+            printUsage(argv[0]);
+            return 1;
+        }
+    }
+
+    if (hasMidiQuery && midiQuery.empty()) {
+        cerr << "Fehler: Leerer MIDI-Port-Name.\n";
+        printUsage(argv[0]);
+        return 1;
+    }
+
     signal(SIGINT, sigHandler);
     initResonanceSample();
     initStringReverb();
@@ -404,7 +540,23 @@ int main() {
     for (unsigned int i = 0; i < nPorts; ++i) {
         cout << "MIDI Port " << i << ": " << midiIn.getPortName(i) << "\n";
     }
-    midiIn.openPort(0); // Öffnet den ersten gefundenen MIDI-Port (z.B. USB-Keyboard)
+    if (listMidiOnly) {
+        return 0;
+    }
+
+    int selectedPort = findMidiPort(midiIn, midiQuery);
+    if (selectedPort < 0) {
+        cerr << "Kein passender MIDI-Eingang fuer \"" << midiQuery << "\" gefunden!\n";
+        return 1;
+    }
+    cout << "Oeffne MIDI Port " << selectedPort << ": " << midiIn.getPortName(static_cast<unsigned int>(selectedPort)) << "\n";
+
+    try {
+        midiIn.openPort(static_cast<unsigned int>(selectedPort));
+    } catch (const RtMidiError& e) {
+        cerr << "Fehler beim Oeffnen des MIDI-Ports: " << e.getMessage() << "\n";
+        return 1;
+    }
     midiIn.setCallback(&midiCallback);
     midiIn.ignoreTypes(true, true, true);
 
@@ -429,7 +581,8 @@ int main() {
         return 1;
     }
 
-    cout << "Klavier-Resonanz-Engine laeuft! Druecke Strg+C zum Beenden.\n";
+    cout << "Klavier-Resonanz-Engine laeuft (" << static_cast<unsigned int>(SAMPLE_RATE)
+         << " Hz)! Druecke Strg+C zum Beenden.\n";
     while (keepRunning) {
         usleep(100000);
     }
